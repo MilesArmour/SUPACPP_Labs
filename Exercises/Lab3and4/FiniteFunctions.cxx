@@ -1,10 +1,13 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <algorithm>
+#include <random>
 #include "FiniteFunctions.h"
-#include <filesystem> //To check extensions in a nice way
+#include <filesystem> //To check extensoins
 
-#include "gnuplot-iostream.h" //Needed to produce plots (not part of the course) 
+#include "gnuplot-iostream.h" //To produce plots
 
 using std::filesystem::path;
 
@@ -16,7 +19,7 @@ FiniteFunction::FiniteFunction(){
   m_Integral = NULL;
 }
 
-//initialised constructor
+//initialise constructor
 FiniteFunction::FiniteFunction(double range_min, double range_max, std::string outfile){
   m_RMin = range_min;
   m_RMax = range_max;
@@ -24,47 +27,50 @@ FiniteFunction::FiniteFunction(double range_min, double range_max, std::string o
   this->checkPath(outfile); //Use provided string to name output files
 }
 
-//Plots are called in the destructor
-//SUPACPP note: They syntax of the plotting code is not part of the course
+//Plots called indestructor
 FiniteFunction::~FiniteFunction(){
   Gnuplot gp; //Set up gnuplot object
   this->generatePlot(gp); //Generate the plot and save it to a png using "outfile" for naming 
 }
 
-/*
-###################
+
 //Setters
-###################
-*/ 
+
 void FiniteFunction::setRangeMin(double RMin) {m_RMin = RMin;};
 void FiniteFunction::setRangeMax(double RMax) {m_RMax = RMax;};
 void FiniteFunction::setOutfile(std::string Outfile) {this->checkPath(Outfile);};
 
-/*
-###################
+
+
+
+
 //Getters
-###################
-*/ 
+
 double FiniteFunction::rangeMin() {return m_RMin;};
 double FiniteFunction::rangeMax() {return m_RMax;};
+double FiniteFunction::acceptanceRate() {return m_AcceptanceRate;};
 
-/*
-###################
-//Function eval
-###################
-*/ 
+
+//Funceval
+
 double FiniteFunction::invxsquared(double x) {return 1/(1+x*x);};
 double FiniteFunction::callFunction(double x) {return this->invxsquared(x);}; //(overridable)
 
-/*
-###################
-Integration by hand (output needed to normalise function when plotting)
-###################
-*/ 
+
+//Integration
+//Uses callFunction
+
 double FiniteFunction::integrate(int Ndiv){ //private
-  //ToDo write an integrator
-  return -99;  
+  if (Ndiv % 2 != 0) Ndiv++; //Simpson's rule needs an even number of intervals
+  double h = (m_RMax - m_RMin)/(double)Ndiv;
+  double sum = this->callFunction(m_RMin) + this->callFunction(m_RMax); //End points have weight 1
+  for (int i = 1; i < Ndiv; i++){
+    double x = m_RMin + i*h;
+    sum += (i % 2 == 0 ? 2.0 : 4.0) * this->callFunction(x); //Alternate weights 4,2,4,2,...
+  }
+  return sum*h/3.0;
 }
+
 double FiniteFunction::integral(int Ndiv) { //public
   if (Ndiv <= 0){
     std::cout << "Invalid number of divisions for integral, setting Ndiv to 1000" <<std::endl;
@@ -75,15 +81,65 @@ double FiniteFunction::integral(int Ndiv) { //public
     m_Integral = this->integrate(Ndiv);
     return m_Integral;
   }
+
   else return m_Integral; //Don't bother re-calculating integral if Ndiv is the same as the last call
 }
 
-/*
-###################
+
+//Sampling withMetropolis algorithm
+
+std::vector<double> FiniteFunction::sampleMetropolis(int Nsamples, double sigma, int burnIn){
+  std::vector<double> samples;
+  if (Nsamples <= 0 || sigma <= 0.0){
+    std::cout << "sampleMetropolis: Nsamples and sigma must be positive, returning no samples" << std::endl;
+    return samples;
+  }
+  if (burnIn < 0) burnIn = 0;
+  samples.reserve(Nsamples);
+
+  std::random_device rd;
+  std::mt19937 rng(rd());
+  std::uniform_real_distribution<double> uniformX(m_RMin, m_RMax); //Starting point
+  std::uniform_real_distribution<double> uniform01(0.0, 1.0);      //For the accept/reject number T
+
+
+  double x = uniformX(rng);
+  double fx = this->callFunction(x);
+  for (int tries = 0; fx <= 0.0 && tries < 1000; tries++){
+    x = uniformX(rng);
+    fx = this->callFunction(x);
+  }
+
+  long accepted = 0;
+  long total = (long)Nsamples + burnIn;
+  for (long i = 0; i < total; i++){
+
+    std::normal_distribution<double> proposal(x, sigma);
+    double y = proposal(rng);
+    double fy = (y >= m_RMin && y <= m_RMax) ? this->callFunction(y) : 0.0;
+
+    double A = (fx > 0.0) ? std::min(fy/fx, 1.0) : 1.0;
+
+
+    double T = uniform01(rng);
+    bool accept = (T < A);
+    if (accept){
+      x = y;
+      fx = fy;
+    }
+    if (i >= burnIn){
+      samples.push_back(x); //A rejected step repeats the previous point, as the algorithm requires
+      if (accept) accepted++;
+    }
+  }
+  m_AcceptanceRate = (double)accepted/(double)Nsamples;
+  return samples;
+}
+
+
 //Helper functions 
-###################
-*/
-// Generate paths from user defined stem
+
+// Generate paths 
 void FiniteFunction::checkPath(std::string outfile){
  path fp = outfile;
  m_FunctionName = fp.stem(); 
@@ -91,7 +147,7 @@ void FiniteFunction::checkPath(std::string outfile){
  m_OutPng = m_FunctionName+".png";
 }
 
-//Print (overridable)
+//Print (overridable) 
 void FiniteFunction::printInfo(){
   std::cout << "rangeMin: " << m_RMin << std::endl;
   std::cout << "rangeMax: " << m_RMax << std::endl;
@@ -99,20 +155,19 @@ void FiniteFunction::printInfo(){
   std::cout << "function: " << m_FunctionName << std::endl;
 }
 
-/*
-###################
-//Plotting
-###################
-*/
 
-//Hack because gnuplot-io can't read in custom functions, just scan over function and connect points with a line... 
+//Plotting
+
+
+//Hack because gnuplot-io can't read in custom functions
 void FiniteFunction::plotFunction(){
   m_function_scan = this->scanFunction(10000);
   m_plotfunction = true;
 }
 
-//Transform data points into a format gnuplot can use (histogram) and set flag to enable drawing of data to output plot
-//set isdata to true (default) to plot data points in black, set to false to plot sample points in blue
+
+
+// true -> Black, false -> blue
 void FiniteFunction::plotData(std::vector<double> &points, int Nbins, bool isdata){
   if (isdata){
     m_data = this->makeHist(points,Nbins);
@@ -122,6 +177,7 @@ void FiniteFunction::plotData(std::vector<double> &points, int Nbins, bool isdat
     m_samples = this->makeHist(points,Nbins);
     m_plotsamplepoints = true;
   }
+  
 }
 
 
